@@ -51,4 +51,35 @@ public class MultiNodeSubscriptionTrackingTests(ITestOutputHelper output)
         Assert.Same(live, subscription.GetAnyCurrentServer());
         Assert.False(subscription.TryRemoveEndpoint(dead));
     }
+
+    [RunPerProtocol]
+    [Theory]
+    [InlineData(CommandFlags.None, false)]
+    [InlineData(CommandFlags.DemandMaster, false)]
+    [InlineData(CommandFlags.PreferReplica, true)]
+    [InlineData(CommandFlags.DemandReplica, true)]
+    public async Task KeySpacePatternSelectsTheRequestedRole(CommandFlags flags, bool expectedIsReplica)
+    {
+        using var server = new InProcessTestServer(output);
+        var primary = server.DefaultEndPoint;
+        var replica = server.AddEmptyNode();
+        server.SetReplicaOf(replica, primary);
+        await using var connection = await server.ConnectAsync();
+        Assert.False(connection.GetServer(primary).IsReplica);
+        Assert.True(connection.GetServer(replica).IsReplica);
+
+        var channel = RedisChannel.KeySpacePattern("routing:*", 0);
+        var subscriber = connection.GetSubscriber();
+        await subscriber.SubscribeAsync(channel, static (_, _) => { }, flags);
+
+        Assert.True(connection.TryGetSubscription(channel, out var subscription));
+        Assert.Equal(1, subscription.GetConnectionCount());
+
+        var current = subscription.GetAnyCurrentServer();
+        Assert.NotNull(current);
+        Assert.Equal(expectedIsReplica, current.IsReplica);
+        Assert.False(subscription.DoesNotWantServer(current));
+
+        await subscriber.UnsubscribeAsync(channel);
+    }
 }

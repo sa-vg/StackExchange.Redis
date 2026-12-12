@@ -903,9 +903,13 @@ public partial class ConnectionMultiplexer
 
         internal override bool DoesNotWantServer(ServerEndPoint server)
         {
-            bool useReplica = (Flags & CommandFlags.DemandReplica) != 0;
-            bool shouldBeConnected = (server.ServerType != ServerType.Sentinel) & (server.IsReplica == useReplica);
-            return !shouldBeConnected;
+            if (server.ServerType == ServerType.Sentinel)
+            {
+                return true;
+            }
+
+            var useReplica = Message.GetPrimaryReplicaFlags(Flags) is CommandFlags.PreferReplica or CommandFlags.DemandReplica;
+            return server.IsReplica != useReplica;
         }
 
         internal override bool UnsubscribeRetiring(ConnectionMultiplexer multiplexer, in RedisChannel channel)
@@ -1053,9 +1057,7 @@ public partial class ConnectionMultiplexer
 
         private SubscriptionAction? GetSubscriptionChange(ServerEndPoint server, CommandFlags flags)
         {
-            // exclude sentinel, and only use replicas if we're explicitly asking for them
-            bool useReplica = (Flags & CommandFlags.DemandReplica) != 0;
-            bool shouldBeConnected = (server.ServerType != ServerType.Sentinel) & (server.IsReplica == useReplica);
+            bool shouldBeConnected = !DoesNotWantServer(server);
             if (shouldBeConnected == IsConnectedTo(server.EndPoint))
             {
                 return null;
