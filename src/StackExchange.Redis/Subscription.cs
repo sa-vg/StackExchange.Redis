@@ -223,8 +223,15 @@ public partial class ConnectionMultiplexer
                     _ => Unknown(action, channel.Options),
                 };
 
-            // TODO: Consider flags here - we need to pass Fire and Forget, but don't want to intermingle Primary/Replica
+            // Preserve the original role preference when resubscribing after a reconnect.
             var effectiveFlags = Flags | flags;
+            if (action == SubscriptionAction.Unsubscribe)
+            {
+                // Only the connection that owns the subscription can remove it.
+                // Clear role flags so a role change can't cause the client to reject unsubscribe.
+                effectiveFlags = Message.SetPrimaryReplicaFlags(effectiveFlags, CommandFlags.None);
+            }
+
             if (stripFireAndForget)
             {
                 // a fire-and-forget message has no result box, so nothing observes its completion;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Net;
 using System.Threading;
@@ -121,5 +121,70 @@ public class PublishRoutingUnitTests(ITestOutputHelper log)
         // unchanged behavior: without a demand, the subscribed server is used, even though it is now a replica
         await conn.GetSubscriber().PublishAsync(channel, "default");
         Assert.True(server.LastPublishWasOn(server.DefaultEndPoint));
+    }
+
+    [Theory]
+    [InlineData(false, CommandFlags.None)]
+    [InlineData(true, CommandFlags.None)]
+    [InlineData(false, CommandFlags.DemandMaster)]
+    [InlineData(true, CommandFlags.DemandMaster)]
+    public async Task UnsubscribeFollowsTheSubscriptionAfterRoleChange(bool useAsync, CommandFlags unsubscribeFlags)
+    {
+        using var server = new RecordingServer(log);
+        var channel = RedisChannel.Literal(nameof(UnsubscribeFollowsTheSubscriptionAfterRoleChange));
+        await using var conn = await ConnectAndSubscribeAsync(server, channel, CommandFlags.DemandMaster);
+        var subscriber = conn.GetSubscriber();
+
+        await SwapRolesAndWaitForClientAsync(server, conn);
+        Assert.Equal(server.DefaultEndPoint, subscriber.SubscribedEndpoint(channel));
+        Assert.Equal(1, ProbeSubscribers());
+
+        if (useAsync)
+        {
+            await subscriber.UnsubscribeAsync(channel, flags: unsubscribeFlags);
+        }
+        else
+        {
+            subscriber.Unsubscribe(channel, flags: unsubscribeFlags);
+        }
+
+        Assert.Null(subscriber.SubscribedEndpoint(channel));
+        Assert.Equal(0, ProbeSubscribers());
+
+        // The client can forget the channel even when no unsubscribe was sent.
+        int ProbeSubscribers() => server.ForAllClients(channel, static (client, ch) => client.Publish(ch, "probe"));
+    }
+
+    [Fact]
+    public async Task ResubscribingAfterRoleChangeDeliversEachMessageOnce()
+    {
+        using var server = new RecordingServer(log);
+        var channel = RedisChannel.Literal(nameof(ResubscribingAfterRoleChangeDeliversEachMessageOnce));
+        await using var conn = await ConnectAndSubscribeAsync(server, channel, CommandFlags.DemandMaster);
+        var subscriber = conn.GetSubscriber();
+
+        await SwapRolesAndWaitForClientAsync(server, conn);
+        Assert.Equal(server.DefaultEndPoint, subscriber.SubscribedEndpoint(channel));
+
+        // An application may log an unsubscribe failure during cleanup and later subscribe to the same channel
+        // on the same multiplexer. Defer checking the exception so we can detect duplicate delivery in that case.
+        var error = await Record.ExceptionAsync(() => subscriber.UnsubscribeAsync(channel));
+        var queue = await subscriber.SubscribeAsync(channel, CommandFlags.DemandMaster);
+        Assert.Equal(server.Replica, subscriber.SubscribedEndpoint(channel));
+        await subscriber.PublishAsync(channel, "once", CommandFlags.DemandMaster);
+
+        // A stale subscription can deliver a second copy on the old primary. Drain both connections before checking.
+        foreach (var endpoint in conn.GetEndPoints())
+        {
+            var ping = Message.Create(-1, CommandFlags.None, RedisCommand.PING);
+            ping.SetForSubscriptionBridge();
+            var target = conn.GetServerEndPoint(endpoint, ServerProvenance.Configured);
+            await conn.ExecuteAsyncImpl(ping, ResultProcessor.ResponseTimer, null, target).WithTimeout(5000);
+        }
+
+        Assert.True(queue.TryRead(out var message));
+        Assert.Equal("once", message.Message);
+        Assert.False(queue.TryRead(out _));
+        Assert.Null(error);
     }
 }
