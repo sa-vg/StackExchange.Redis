@@ -107,6 +107,9 @@ sub.Publish("messages", "hello");
 
 This will (virtually instantaneously) write `"hello"` to the console of the subscribed process. As before, both channel-names and messages can be binary.
 
+`await sub.UnsubscribeAllAsync()` waits for all the unsubscribe operations it starts across the multiplexer.
+An earlier failure is reported even if the last unsubscribe succeeds. Fire-and-forget commands still do not wait for a server reply.
+
 If subscribing fails, `Subscribe`/`SubscribeAsync` throws, but the handler stays registered regardless.
 - **Failures that can pass** (the server declines with `BUSY`, `LOADING`, `TRYAGAIN` and the like, the call times out, or the connection fails): the `ConnectionMultiplexer` keeps trying to subscribe in the background, about once per heartbeat, until it succeeds or you unsubscribe the handler.
 - **Failures that would recur every time** (for example `NOPERM` from an ACL): these aren't retried. Fix the cause, then subscribe again, or unsubscribe the handler.

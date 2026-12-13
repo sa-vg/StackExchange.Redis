@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Threading;
@@ -660,19 +661,48 @@ namespace StackExchange.Redis
         {
             // TODO: Unsubscribe variadic commands to reduce round trips
             Task? last = null;
+            List<Task>? pending = null;
             var subs = multiplexer.GetSubscriptions();
             foreach (var pair in subs)
             {
                 var sub = pair.Value;
+                Task current;
                 lock (sub.RegistrationLock)
                 {
-                    if (RetireIfEmpty(sub, null, null))
-                    {
-                        last = UnsubscribeFromServerThenRemoveAsync(pair.Key, sub, flags);
-                    }
+                    if (!RetireIfEmpty(sub, null, null)) continue;
+                    current = UnsubscribeFromServerThenRemoveAsync(pair.Key, sub, flags);
                 }
+
+                // Replies on different connections can arrive out of order. Even on one
+                // connection a successful last reply says nothing about earlier failures.
+                if (last is not null && !last.IsCompletedSuccessfully)
+                {
+                    (pending ??= new List<Task>()).Add(last);
+                }
+                last = current;
             }
-            return last ?? CompletedTask<bool>.Default(asyncState);
+            if (last is null) return CompletedTask<bool>.Default(asyncState);
+            if (pending is null) return last;
+
+            pending.Add(last);
+            var all = Task.WhenAll(pending);
+            if (asyncState is null) return all;
+
+            // Task.WhenAll does not carry the subscriber's async state.
+            var completion = TaskSource.Create<bool>(asyncState, TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = all.ContinueWith(
+                static (task, state) =>
+                {
+                    var source = (TaskCompletionSource<bool>)state!;
+                    if (task.IsFaulted) source.SetException(task.Exception!.InnerExceptions);
+                    else if (task.IsCanceled) source.SetCanceled();
+                    else source.SetResult(true);
+                },
+                completion,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            return completion.Task;
         }
     }
 }

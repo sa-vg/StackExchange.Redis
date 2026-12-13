@@ -278,6 +278,49 @@ public class SubscriptionRestorationTests(ITestOutputHelper output)
         finally { server.Release.Set(); }
     }
 
+    [Fact]
+    public async Task UnsubscribeAllAsyncWaitsForEveryConnection()
+    {
+        using var gate = new ManualResetEventSlim();
+        using var server = new PausedSubscribeServer(output) { FirstUnsubscribeGate = gate };
+        server.Release.Set();
+        await using var connection = await server.ConnectAsync();
+        var subscriber = connection.DefaultSubscriber;
+        var slow = connection.GetServerEndPoint(server.DefaultEndPoint, ServerProvenance.Configured);
+        var fast = connection.GetServerEndPoint(server.SecondEndPoint, ServerProvenance.Configured);
+        // Finish the handshake restore sweeps before registering the channels on specific servers.
+        await PingSubscriptionAsync(slow);
+        await PingSubscriptionAsync(fast);
+        connection.GetOrAddSubscription(RedisChannel.Literal("restoration.a"), CommandFlags.None);
+        connection.GetOrAddSubscription(RedisChannel.Literal("restoration.b"), CommandFlags.None);
+
+        // Use the dictionary's own order so the last unsubscribe can finish before the first.
+        var entries = connection.GetSubscriptions().ToArray();
+        await entries[0].Value.EnsureSubscribedToServerAsync(subscriber, entries[0].Key, CommandFlags.None, false, slow).WithTimeout(5000);
+        await entries[1].Value.EnsureSubscribedToServerAsync(subscriber, entries[1].Key, CommandFlags.None, false, fast).WithTimeout(5000);
+        try
+        {
+            var all = subscriber.UnsubscribeAllAsync();
+
+            // Drain the fast connection while the first unsubscribe is still blocked.
+            await PingSubscriptionAsync(fast);
+            Assert.Equal(1, Volatile.Read(ref server.UnsubscribeCount));
+            Assert.False(all.IsCompleted);
+
+            gate.Set();
+            await all.WithTimeout(5000);
+            await server.FirstUnsubscribe.Task.WithTimeout(5000);
+        }
+        finally { gate.Set(); }
+
+        Task PingSubscriptionAsync(ServerEndPoint endpoint)
+        {
+            var ping = Message.Create(-1, CommandFlags.None, RedisCommand.PING);
+            ping.SetForSubscriptionBridge();
+            return connection.ExecuteAsyncImpl(ping, ResultProcessor.ResponseTimer, null, endpoint).WithTimeout(5000);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -423,6 +466,7 @@ public class SubscriptionRestorationTests(ITestOutputHelper output)
         public readonly TaskCompletionSource<bool> FirstSubscribe = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int FirstSubscribeCount, SecondSubscribeCount, UnsubscribeCount;
         public bool FailFirstSubscribe;
+        public ManualResetEventSlim? FirstUnsubscribeGate;
         private int _secondUnsubscribeRefusals;
         public readonly TaskCompletionSource<bool> FirstUnsubscribe = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -452,6 +496,10 @@ public class SubscriptionRestorationTests(ITestOutputHelper output)
                 && request.GetString(1).StartsWith("restoration.", StringComparison.Ordinal))
             {
                 TryGetNode(DefaultEndPoint, out var firstNode);
+                if (ReferenceEquals(client.Node, firstNode) && FirstUnsubscribeGate?.Wait(TimeSpan.FromSeconds(10)) == false)
+                {
+                    throw new TimeoutException("Test unsubscribe barrier timed out.");
+                }
                 if (!ReferenceEquals(client.Node, firstNode) && Interlocked.Decrement(ref _secondUnsubscribeRefusals) >= 0)
                 {
                     return TypedRedisValue.Error("BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.");

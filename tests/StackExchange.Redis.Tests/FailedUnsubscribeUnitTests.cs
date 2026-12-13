@@ -105,6 +105,26 @@ public class FailedUnsubscribeUnitTests(ITestOutputHelper log)
         Assert.Equal(0, await PublishUntil(subscriber, channel, static received => received == 0));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsubscribeAllAsyncReportsAnEarlierFailure(bool withState)
+    {
+        using var server = new BusyServer(log);
+        await using var connection = await server.ConnectAsync();
+        var state = withState ? new object() : null;
+        var subscriber = connection.GetSubscriber(state);
+        await subscriber.SubscribeAsync(RedisChannel.Literal("first"), static (_, _) => { });
+        await subscriber.SubscribeAsync(RedisChannel.Literal("second"), static (_, _) => { });
+
+        // Both commands use the same connection. Whichever channel comes first fails, the last succeeds.
+        server.RefuseUnsubscribes(1);
+        var pending = subscriber.UnsubscribeAllAsync();
+        Assert.Same(state, pending.AsyncState);
+        var error = await Assert.ThrowsAsync<RedisServerException>(() => pending.WithTimeout(5000));
+        Assert.Equal(RedisErrorKind.Busy, error.Kind);
+    }
+
     [Fact]
     public async Task DeclinedFireAndForgetLastUnsubscribeIsRetried()
     {
