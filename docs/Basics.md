@@ -107,6 +107,15 @@ sub.Publish("messages", "hello");
 
 This will (virtually instantaneously) write `"hello"` to the console of the subscribed process. As before, both channel-names and messages can be binary.
 
+`Publish` and `PublishAsync` on both `ISubscriber` and `IDatabase` select a server independently of any subscription to the channel.
+In a primary/replica setup, the default (`CommandFlags.PreferMaster`) prefers the current primary, even if a subscription remains
+on the former primary after failover. If no primary is available, it can fall back to a replica. A message published on a replica
+doesn't propagate back to the primary. Use `CommandFlags.DemandMaster` on the publish to prevent this fallback.
+The client uses its current knowledge of server roles when routing each command.
+
+The return value counts recipients on the publishing server only. In Redis Cluster, successive publishes to an ordinary channel
+can go to different nodes and arrive out of order. Use `WithKeyRouting()` to route a channel by hash slot.
+
 If subscribing fails, `Subscribe`/`SubscribeAsync` throws, but the handler stays registered regardless.
 - **Failures that can pass** (the server declines with `BUSY`, `LOADING`, `TRYAGAIN` and the like, the call times out, or the connection fails): the `ConnectionMultiplexer` keeps trying to subscribe in the background, about once per heartbeat, until it succeeds or you unsubscribe the handler.
 - **Failures that would recur every time** (for example `NOPERM` from an ACL): these aren't retried. Fix the cause, then subscribe again, or unsubscribe the handler.

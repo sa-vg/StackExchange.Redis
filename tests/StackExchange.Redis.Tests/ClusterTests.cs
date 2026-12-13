@@ -1067,16 +1067,17 @@ public class ClusterTests(ITestOutputHelper output, SharedConnectionFixture fixt
         var db = conn.GetDatabase();
         await Task.Delay(50); // let the sub settle (this isn't needed on RESP3, note)
         await db.PingAsync();
+        bool publishedOnAnotherNode = false;
         for (int i = 0; i < 10; i++)
         {
-            // publish
             var receivers = await db.PublishAsync(channel, i.ToString());
 
-            // check we get a hit (we are the only subscriber, and because we prefer to
-            // use our own subscribed connection: we can reliably expect to see this hit)
-            Log($"Published {i} to {receivers} receiver(s) against the receiving server.");
-            Assert.Equal(1, receivers);
+            // Redis counts only subscribers on the node that processed the publish.
+            Log($"Published {i} to {receivers} local receiver(s).");
+            Assert.InRange(receivers, 0, 1);
+            if (receivers == 0) publishedOnAnotherNode = true;
         }
+        Assert.Equal(!channel.IsKeyRouted, publishedOnAnotherNode);
 
         await Task.Delay(250); // let the sub settle (this isn't needed on RESP3, note)
         await db.PingAsync();
@@ -1095,8 +1096,8 @@ public class ClusterTests(ITestOutputHelper output, SharedConnectionFixture fixt
             var pair = snap[i];
             Log("element {0}: {1}/{2}", i, pair.Channel, pair.Value);
         }
-        // even if not routed: we can expect the *order* to be correct, since there's
-        // only one publisher (us), and we prefer to publish via our own subscription
+        // Only slot-routed publishes share a single ordered connection.
+        if (!channel.IsKeyRouted) snap = snap.OrderBy(pair => (int)pair.Value).ToArray();
         for (int i = 0; i < 10; i++)
         {
             var pair = snap[i];

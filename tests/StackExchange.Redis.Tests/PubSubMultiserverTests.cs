@@ -52,7 +52,7 @@ public class PubSubMultiserverTests(ITestOutputHelper output, SharedConnectionFi
         await UntilConditionAsync(TimeSpan.FromSeconds(2), () => Volatile.Read(ref count) == 1);
         Assert.Equal(1, count);
         Log($"  Published (1) to {publishedTo} subscriber(s).");
-        Assert.Equal(1, publishedTo);
+        Assert.InRange(publishedTo, 0, 1); // The cluster counts only local subscribers.
 
         var endpoint = sub.SubscribedEndpoint(channel)!;
         var subscribedServer = conn.GetServer(endpoint);
