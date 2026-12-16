@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
@@ -225,13 +226,16 @@ namespace StackExchange.Redis
                     {
                         Raw = line,
                     };
-                    string[] tokens = line.Split(StringSplits.Space);
-                    for (int i = 0; i < tokens.Length; i++)
+                    var remaining = line.AsSpan();
+                    while (!remaining.IsEmpty)
                     {
-                        string tok = tokens[i];
-                        int idx = tok.IndexOf('=');
+                        int space = remaining.IndexOf(' ');
+                        var token = space < 0 ? remaining : remaining.Slice(0, space);
+                        remaining = space < 0 ? default : remaining.Slice(space + 1);
+                        int idx = token.IndexOf('=');
                         if (idx < 0) continue;
-                        string key = tok.Substring(0, idx), value = tok.Substring(idx + 1);
+                        var key = token.Slice(0, idx);
+                        var value = token.Slice(idx + 1).ToString();
 
                         switch (key)
                         {

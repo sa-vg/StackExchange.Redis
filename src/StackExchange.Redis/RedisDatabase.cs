@@ -453,13 +453,21 @@ namespace StackExchange.Redis
             // a bare one keeps the last-wins default
             flags = flags.WithCategory(when.AsRetryCategory());
 
-            var values = when switch
-            {
-                ExpireWhen.Always => new List<RedisValue> { expiry, RedisLiterals.FIELDS, hashFields.Length },
-                _ => new List<RedisValue> { expiry, when.ToLiteral(), RedisLiterals.FIELDS, hashFields.Length },
-            };
-            values.AddRange(hashFields);
-            return Message.Create(Database, flags, cmd, key, values.ToArray());
+            var values = GetExpireArgs(expiry, when, RedisLiterals.FIELDS, hashFields);
+            return Message.Create(Database, flags, cmd, key, values);
+        }
+
+        private static RedisValue[] GetExpireArgs(long expiry, ExpireWhen when, RedisValue token, RedisValue[] items)
+        {
+            // expiry [NX|XX|GT|LT] FIELDS|MEMBERS count item ...
+            var values = new RedisValue[items.Length + (when == ExpireWhen.Always ? 3 : 4)];
+            int index = 0;
+            values[index++] = expiry;
+            if (when != ExpireWhen.Always) values[index++] = when.ToLiteral();
+            values[index++] = token;
+            values[index++] = items.Length;
+            items.AsSpan().CopyTo(values.AsSpan(index));
+            return values;
         }
 
         private static RedisCommand PickExpireCommandByPrecision(bool useSeconds) => useSeconds ? RedisCommand.HEXPIRE : RedisCommand.HPEXPIRE;
@@ -468,9 +476,8 @@ namespace StackExchange.Redis
 
         private T HashFieldExecute<T, TProcessor>(RedisCommand cmd, RedisKey key, CustomExecutor<T, TProcessor> executor, TProcessor processor, CommandFlags flags = CommandFlags.None, params RedisValue[] hashFields)
         {
-            var values = new List<RedisValue> { RedisLiterals.FIELDS, hashFields.Length };
-            values.AddRange(hashFields);
-            var msg = Message.Create(Database, flags, cmd, key, values.ToArray());
+            RedisValue[] values = [RedisLiterals.FIELDS, hashFields.Length, .. hashFields];
+            var msg = Message.Create(Database, flags, cmd, key, values);
             return executor(msg, processor);
         }
 
@@ -2411,13 +2418,8 @@ namespace StackExchange.Redis
             // a bare one keeps the last-wins default
             flags = flags.WithCategory(when.AsRetryCategory());
 
-            var values = when switch
-            {
-                ExpireWhen.Always => new List<RedisValue> { expiry, RedisLiterals.MEMBERS, members.Length },
-                _ => new List<RedisValue> { expiry, when.ToLiteral(), RedisLiterals.MEMBERS, members.Length },
-            };
-            values.AddRange(members);
-            return Message.Create(Database, flags, cmd, key, values.ToArray());
+            var values = GetExpireArgs(expiry, when, RedisLiterals.MEMBERS, members);
+            return Message.Create(Database, flags, cmd, key, values);
         }
 
         internal static RedisCommand PickSetMemberExpireCommandByPrecision(bool useSeconds) => useSeconds ? RedisCommand.SEXPIRE : RedisCommand.SPEXPIRE;
@@ -2448,9 +2450,8 @@ namespace StackExchange.Redis
         internal Message GetSetMemberMessage(RedisCommand cmd, RedisKey key, CommandFlags flags, params RedisValue[] members)
         {
             if (members == null) throw new ArgumentNullException(nameof(members));
-            var values = new List<RedisValue> { RedisLiterals.MEMBERS, members.Length };
-            values.AddRange(members);
-            return Message.Create(Database, flags, cmd, key, values.ToArray());
+            RedisValue[] values = [RedisLiterals.MEMBERS, members.Length, .. members];
+            return Message.Create(Database, flags, cmd, key, values);
         }
 
         public RedisValue[] SetCombine(SetOperation operation, RedisKey first, RedisKey second, CommandFlags flags = CommandFlags.None)
@@ -5148,13 +5149,13 @@ namespace StackExchange.Redis
             {
                 return unlimited
                     ? Message.Create(Database, flags, command, key, from, to, RedisLiterals.WITHSCORES)
-                    : Message.Create(Database, flags, command, key, new[] { from, to, RedisLiterals.WITHSCORES, RedisLiterals.LIMIT, skip, take });
+                    : Message.Create(Database, flags, command, key, from, to, RedisLiterals.WITHSCORES, RedisLiterals.LIMIT, skip, take);
             }
             else
             {
                 return unlimited
                     ? Message.Create(Database, flags, command, key, from, to)
-                    : Message.Create(Database, flags, command, key, new[] { from, to, RedisLiterals.LIMIT, skip, take });
+                    : Message.Create(Database, flags, command, key, from, to, RedisLiterals.LIMIT, skip, take);
             }
         }
 
@@ -6069,7 +6070,7 @@ namespace StackExchange.Redis
             if (skip == 0 && take == -1)
                 return Message.Create(Database, flags, command, key, start, stop);
 
-            return Message.Create(Database, flags, command, key, new[] { start, stop, RedisLiterals.LIMIT, skip, take });
+            return Message.Create(Database, flags, command, key, start, stop, RedisLiterals.LIMIT, skip, take);
         }
 
         public long SortedSetLengthByValue(RedisKey key, RedisValue min, RedisValue max, Exclude exclude = Exclude.None, CommandFlags flags = CommandFlags.None)

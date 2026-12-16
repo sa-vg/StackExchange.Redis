@@ -9,6 +9,20 @@ namespace StackExchange.Redis.Tests;
 public class ClientInfoParseUnitTests
 {
     [Fact]
+    public void EmptyAndUnrecognizedTokensDoNotShiftFields()
+    {
+        const string Line = "  id=7  unknown=x malformed name=a=b lib-name= cmd=ping";
+
+        Assert.True(ClientInfo.TryParse(Line, out var clients));
+        var client = Assert.Single(clients);
+        Assert.Equal(Line, client.Raw);
+        Assert.Equal(7, client.Id);
+        Assert.Equal("a=b", client.Name);
+        Assert.Equal("", client.LibraryName);
+        Assert.Equal("ping", client.LastCommand);
+    }
+
+    [Fact]
     public void UnbracketedIPv6AddressIsParsed()
     {
         // the server does not bracket IPv6 in "addr", so the port is the text after the *last* colon (#1422)
