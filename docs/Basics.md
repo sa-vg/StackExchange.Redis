@@ -107,7 +107,9 @@ sub.Publish("messages", "hello");
 
 This will (virtually instantaneously) write `"hello"` to the console of the subscribed process. As before, both channel-names and messages can be binary.
 
-If subscribing fails, `Subscribe`/`SubscribeAsync` throws, but the handler stays registered regardless.
+If `Subscribe` or `SubscribeAsync` throws before returning a `ChannelMessageQueue`, the multiplexer removes that queue. You can retry the call without leaving an extra queue behind.
+
+If you pass a handler directly to `Subscribe` or `SubscribeAsync`, the handler stays registered even if the call throws.
 - **Failures that can pass** (the server declines with `BUSY`, `LOADING`, `TRYAGAIN` and the like, the call times out, or the connection fails): the `ConnectionMultiplexer` keeps trying to subscribe in the background, about once per heartbeat, until it succeeds or you unsubscribe the handler.
 - **Failures that would recur every time** (for example `NOPERM` from an ACL): these aren't retried. Fix the cause, then subscribe again, or unsubscribe the handler.
 

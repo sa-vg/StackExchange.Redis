@@ -292,6 +292,10 @@ public sealed class ChannelMessageQueue : IAsyncEnumerable<ChannelMessage>
         _queue.Writer.TryComplete(error);
     }
 
+    // A failed subscribe never hands this queue to a reader. UnsubscribeAsync detaches it locally
+    // before its first await, so any server-side cleanup can't delay or mask the subscribe failure.
+    internal void Abandon() => UnsubscribeAsync().RedisFireAndForget();
+
     internal void UnsubscribeImpl(Exception? error = null, CommandFlags flags = CommandFlags.None)
     {
         var parent = _parent;

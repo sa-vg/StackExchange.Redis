@@ -488,8 +488,16 @@ namespace StackExchange.Redis
         public ChannelMessageQueue Subscribe(RedisChannel channel, CommandFlags flags = CommandFlags.None)
         {
             var queue = new ChannelMessageQueue(channel, this);
-            Subscribe(channel, null, queue, flags);
-            return queue;
+            try
+            {
+                Subscribe(channel, null, queue, flags);
+                return queue;
+            }
+            catch
+            {
+                queue.Abandon();
+                throw;
+            }
         }
 
         private int Subscribe(RedisChannel channel, Action<RedisChannel, RedisValue>? handler, ChannelMessageQueue? queue, CommandFlags flags)
@@ -533,8 +541,16 @@ namespace StackExchange.Redis
         public async Task<ChannelMessageQueue> SubscribeAsync(RedisChannel channel, CommandFlags flags = CommandFlags.None, ServerEndPoint? server = null)
         {
             var queue = new ChannelMessageQueue(channel, this);
-            await SubscribeAsync(channel, null, queue, flags, server).ForAwait();
-            return queue;
+            try
+            {
+                await SubscribeAsync(channel, null, queue, flags, server).ForAwait();
+                return queue;
+            }
+            catch
+            {
+                queue.Abandon();
+                throw;
+            }
         }
 
         private Task<int> SubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue>? handler, ChannelMessageQueue? queue, CommandFlags flags, ServerEndPoint? server = null)
