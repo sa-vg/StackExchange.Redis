@@ -155,28 +155,35 @@ public class FailedSubscribeUnitTests(ITestOutputHelper log)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TimedOutSubscribeDoesNotKeepAnUnreturnedQueue(bool useAsync)
+    public async Task DeclinedQueueSubscribeDoesNotBufferMessagesAfterRetry(bool useAsync)
     {
         using var server = new BusyServer(log);
-        var config = server.GetClientConfig();
-        config.SyncTimeout = config.AsyncTimeout = 500;
-        config.HeartbeatInterval = TimeSpan.FromMilliseconds(100);
-        await using var conn = await ConnectionMultiplexer.ConnectAsync(config);
+        await using var conn = await server.ConnectAsync();
         var subscriber = await WarmUpAsync(conn);
-        var channel = RedisChannel.Literal(nameof(TimedOutSubscribeDoesNotKeepAnUnreturnedQueue));
+        var channel = RedisChannel.Literal(nameof(DeclinedQueueSubscribeDoesNotBufferMessagesAfterRetry));
 
-        server.DelayNextSubscribe(750);
+        // BUSY makes Subscribe throw before the caller can attach OnMessage or start reading.
         server.RefuseSubscribes(1);
-        if (useAsync)
-            await Assert.ThrowsAsync<RedisTimeoutException>(() => subscriber.SubscribeAsync(channel));
-        else
-            Assert.Throws<RedisTimeoutException>(() => subscriber.Subscribe(channel));
+        var error = useAsync
+            ? await Assert.ThrowsAsync<RedisServerException>(() => subscriber.SubscribeAsync(channel))
+            : Assert.Throws<RedisServerException>(() => subscriber.Subscribe(channel));
+        Assert.Equal(RedisErrorKind.Busy, error.Kind);
 
-        // The caller never received the queue, so no one could drain it after a retry.
+        // If the heartbeat restores that queue, every publication stays buffered without a reader.
         conn.RetryFailedSubscriptions();
-        await subscriber.PingAsync(); // wait for any retry on the subscription connection
-        Assert.Equal(0, await subscriber.PublishAsync(channel, "probe"));
-        Assert.False(conn.TryGetSubscription(channel, out _));
+        await subscriber.PingAsync();
+        var deliveries = await subscriber.PublishAsync(channel, "first");
+        deliveries += await subscriber.PublishAsync(channel, "second");
+        await subscriber.PingAsync(); // let both messages reach any remaining queue
+
+        if (conn.TryGetSubscription(channel, out var subscription))
+        {
+            subscription.ForInvoke(channel, default, out var queue);
+            Assert.NotNull(queue);
+            Assert.True(queue.TryGetCount(out int unread));
+            Assert.Fail($"The multiplexer kept a queue with {unread} unread messages that the caller cannot access.");
+        }
+        Assert.Equal(0, deliveries);
     }
 
     [Fact]
