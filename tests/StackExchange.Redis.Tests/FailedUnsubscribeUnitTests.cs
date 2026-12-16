@@ -86,6 +86,20 @@ public class FailedUnsubscribeUnitTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public async Task DeclinedUnsubscribeStillCompletesQueue()
+    {
+        using var server = new BusyServer(log);
+        await using var conn = await server.ConnectAsync();
+        var channel = RedisChannel.Literal(nameof(DeclinedUnsubscribeStillCompletesQueue));
+        var queue = await conn.GetSubscriber().SubscribeAsync(channel);
+
+        server.RefuseUnsubscribes(1);
+        await Assert.ThrowsAsync<RedisServerException>(() => queue.UnsubscribeAsync());
+        Assert.Equal(TaskStatus.RanToCompletion, queue.Completion.Status);
+        Assert.False(conn.TryGetSubscription(channel, out _));
+    }
+
+    [Fact]
     public async Task DeclinedLastUnsubscribeIsRetried()
     {
         using var server = new BusyServer(log);

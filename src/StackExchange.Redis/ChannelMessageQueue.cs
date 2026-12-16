@@ -296,20 +296,31 @@ public sealed class ChannelMessageQueue : IAsyncEnumerable<ChannelMessage>
     {
         var parent = _parent;
         _parent = null;
-        parent?.UnsubscribeAsync(Channel, null, this, flags);
-        _queue.Writer.TryComplete(error);
+        try
+        {
+            parent?.UnsubscribeAsync(Channel, null, this, flags);
+        }
+        finally
+        {
+            _queue.Writer.TryComplete(error);
+        }
     }
 
     internal async Task UnsubscribeAsyncImpl(Exception? error = null, CommandFlags flags = CommandFlags.None)
     {
         var parent = _parent;
         _parent = null;
-        if (parent != null)
+        try
         {
-            await parent.UnsubscribeAsync(Channel, null, this, flags).ForAwait();
+            if (parent != null)
+            {
+                await parent.UnsubscribeAsync(Channel, null, this, flags).ForAwait();
+            }
         }
-
-        _queue.Writer.TryComplete(error);
+        finally
+        {
+            _queue.Writer.TryComplete(error);
+        }
     }
 
     /// <summary>

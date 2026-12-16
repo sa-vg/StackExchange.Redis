@@ -71,6 +71,41 @@ public class FailedSubscribeUnitTests(ITestOutputHelper log)
         return received;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeclinedQueueSubscribeRemovesOnlyTheUnreturnedQueue(bool useAsync)
+    {
+        using var server = new BusyServer(log);
+        await using var conn = await server.ConnectAsync();
+        var subscriber = await WarmUpAsync(conn);
+        var channel = RedisChannel.Literal(nameof(DeclinedQueueSubscribeRemovesOnlyTheUnreturnedQueue));
+
+        server.RefuseSubscribes(int.MaxValue);
+        if (useAsync)
+        {
+            await Assert.ThrowsAsync<RedisServerException>(() => subscriber.SubscribeAsync(channel));
+        }
+        else
+        {
+            Assert.Throws<RedisServerException>(() => subscriber.Subscribe(channel));
+        }
+        Assert.False(conn.TryGetSubscription(channel, out _));
+
+        // A callback that is waiting for a retry must survive a failed queue subscription.
+        await Assert.ThrowsAsync<RedisServerException>(() => subscriber.SubscribeAsync(channel, static (_, _) => { }));
+        await Assert.ThrowsAsync<RedisServerException>(() => subscriber.SubscribeAsync(channel));
+        Assert.True(conn.GetSubscriberCounts(channel, out var handlers, out var queues));
+        Assert.Equal(1, handlers);
+        Assert.Equal(0, queues);
+
+        server.RefuseSubscribes(0);
+        var queue = await subscriber.SubscribeAsync(channel);
+        Assert.True(conn.GetSubscriberCounts(channel, out _, out queues));
+        Assert.Equal(1, queues);
+        await queue.UnsubscribeAsync();
+    }
+
     [Fact]
     public async Task DeclinedSubscribeIsRetried()
     {

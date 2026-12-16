@@ -488,8 +488,16 @@ namespace StackExchange.Redis
         public ChannelMessageQueue Subscribe(RedisChannel channel, CommandFlags flags = CommandFlags.None)
         {
             var queue = new ChannelMessageQueue(channel, this);
-            Subscribe(channel, null, queue, flags);
-            return queue;
+            try
+            {
+                Subscribe(channel, null, queue, flags);
+                return queue;
+            }
+            catch
+            {
+                DiscardUnreturnedQueue(queue);
+                throw;
+            }
         }
 
         private int Subscribe(RedisChannel channel, Action<RedisChannel, RedisValue>? handler, ChannelMessageQueue? queue, CommandFlags flags)
@@ -533,8 +541,31 @@ namespace StackExchange.Redis
         public async Task<ChannelMessageQueue> SubscribeAsync(RedisChannel channel, CommandFlags flags = CommandFlags.None, ServerEndPoint? server = null)
         {
             var queue = new ChannelMessageQueue(channel, this);
-            await SubscribeAsync(channel, null, queue, flags, server).ForAwait();
-            return queue;
+            try
+            {
+                await SubscribeAsync(channel, null, queue, flags, server).ForAwait();
+                return queue;
+            }
+            catch
+            {
+                DiscardUnreturnedQueue(queue);
+                throw;
+            }
+        }
+
+        private void DiscardUnreturnedQueue(ChannelMessageQueue queue)
+        {
+            // Unlike a callback, a queue the caller never received cannot be consumed after a retry.
+            if (queue.Channel.IsNullOrEmpty) return;
+            try
+            {
+                queue.Unsubscribe(CommandFlags.FireAndForget);
+            }
+            catch (Exception ex)
+            {
+                // Preserve the original subscribe error.
+                multiplexer.OnInternalError(ex);
+            }
         }
 
         private Task<int> SubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue>? handler, ChannelMessageQueue? queue, CommandFlags flags, ServerEndPoint? server = null)
