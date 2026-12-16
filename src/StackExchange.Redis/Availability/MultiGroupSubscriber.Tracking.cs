@@ -23,18 +23,34 @@ internal sealed partial class MultiGroupSubscriber
         RedisChannel channel,
         CommandFlags flags = CommandFlags.None)
     {
-        var tuple = new MultiGroupMultiplexer.HandlerTuple(channel, flags, asyncState);
-        parent.SubscribeToAll(tuple);
-        return tuple.Queue!;
+        var queue = new MultiGroupMultiplexer.GroupQueue(channel);
+        try
+        {
+            parent.SubscribeToAll(new(channel, queue, flags, asyncState));
+            return queue.Commit();
+        }
+        catch
+        {
+            queue.Abandon(parent);
+            throw;
+        }
     }
 
     public async Task<ChannelMessageQueue> SubscribeAsync(
         RedisChannel channel,
         CommandFlags flags = CommandFlags.None)
     {
-        var tuple = new MultiGroupMultiplexer.HandlerTuple(channel, flags, asyncState);
-        await parent.SubscribeToAllAsync(tuple);
-        return tuple.Queue!;
+        var queue = new MultiGroupMultiplexer.GroupQueue(channel);
+        try
+        {
+            await parent.SubscribeToAllAsync(new(channel, queue, flags, asyncState));
+            return queue.Commit();
+        }
+        catch
+        {
+            queue.Abandon(parent);
+            throw;
+        }
     }
 
     // to do this we'd need to track the *filtered* subscriber per node per subscriber per channel
@@ -67,16 +83,66 @@ internal sealed partial class MultiGroupMultiplexer
         };
     }
 
+    // Keep the member queues only until the caller owns the group queue. A member can also
+    // be added concurrently using a snapshot taken before a failed registration was removed.
+    internal sealed class GroupQueue(RedisChannel channel)
+    {
+        internal readonly ChannelMessageQueue Output = new(channel, null);
+        private List<ChannelMessageQueue>? _pending = [];
+        private bool _abandoned;
+
+        internal bool TryTrack(ChannelMessageQueue source)
+        {
+            lock (this)
+            {
+                if (_abandoned) return false;
+                _pending?.Add(source);
+                return true;
+            }
+        }
+
+        internal ChannelMessageQueue Commit()
+        {
+            lock (this) _pending = null;
+            return Output;
+        }
+
+        internal void Abandon(MultiGroupMultiplexer parent)
+        {
+            lock (parent._handlers)
+            {
+                parent._handlers.RemoveAll(item => item.Queue == this);
+            }
+
+            List<ChannelMessageQueue>? pending;
+            lock (this)
+            {
+                _abandoned = true;
+                pending = _pending;
+                _pending = null;
+            }
+            Output.Abandon();
+            if (pending is null) return;
+            foreach (var source in pending) source.Abandon();
+        }
+    }
+
     private static void ForwardFilteredMessages(
         MultiGroupMultiplexer parent,
         ConnectionGroupMember active,
-        ChannelMessageQueue writeTo,
+        GroupQueue group,
         ChannelMessageQueue readFrom)
     {
+        if (!group.TryTrack(readFrom))
+        {
+            readFrom.Abandon();
+            return;
+        }
+
         // Create an async worker; note we can't just use a handler-style callback, because the
         // key point of ChannelMessageQueue is to preserve order, and our callback implementation explicitly
         // does not guarantee anything about order.
-        _ = Task.Run(() => ForwardFilteredMessagesAsync(parent, active, writeTo, readFrom));
+        _ = Task.Run(() => ForwardFilteredMessagesAsync(parent, active, group.Output, readFrom));
         static async Task ForwardFilteredMessagesAsync(
             MultiGroupMultiplexer parent,
             ConnectionGroupMember active,
@@ -111,7 +177,7 @@ internal sealed partial class MultiGroupMultiplexer
     {
         public readonly RedisChannel Channel;
         public Action<RedisChannel, RedisValue>? Handler => _handlerOrQueue as Action<RedisChannel, RedisValue>;
-        public ChannelMessageQueue? Queue => _handlerOrQueue as ChannelMessageQueue;
+        public GroupQueue? Queue => _handlerOrQueue as GroupQueue;
         public readonly CommandFlags Flags;
         public readonly object? AsyncState;
 
@@ -125,11 +191,10 @@ internal sealed partial class MultiGroupMultiplexer
             AsyncState = asyncState;
         }
 
-        public HandlerTuple(RedisChannel channel, CommandFlags flags, object? asyncState)
+        public HandlerTuple(RedisChannel channel, GroupQueue queue, CommandFlags flags, object? asyncState)
         {
             Channel = channel;
-            // note: multi-writer because we can't rule out race conditions at switchover
-            _handlerOrQueue = new ChannelMessageQueue(channel, null);
+            _handlerOrQueue = queue;
             Flags = flags;
             AsyncState = asyncState;
         }

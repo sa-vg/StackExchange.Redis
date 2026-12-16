@@ -1,6 +1,8 @@
 ﻿using System;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using StackExchange.Redis.Availability;
 using StackExchange.Redis.Server;
 using Xunit;
 
@@ -175,6 +177,28 @@ public class FailedSubscribeUnitTests(ITestOutputHelper log)
         await subscriber.PingAsync(); // wait for any retry on the subscription connection
         Assert.Equal(0, await subscriber.PublishAsync(channel, "probe"));
         Assert.False(conn.TryGetSubscription(channel, out _));
+    }
+
+    [Fact]
+    public async Task FailedGroupSubscribeRemovesOnlyItsOwnQueues()
+    {
+        using var first = new InProcessTestServer(log, new DnsEndPoint("first", 6379));
+        using var second = new BusyServer(log);
+        var a = new ConnectionGroupMember(first.GetClientConfig());
+        var b = new ConnectionGroupMember(second.GetClientConfig());
+        await using var group = await ConnectionMultiplexer.ConnectGroupAsync(a, b);
+        await MultiGroupTests.GroupWait.AssertConnectedAsync(group);
+        var channel = RedisChannel.Literal(nameof(FailedGroupSubscribeRemovesOnlyItsOwnQueues));
+        var existing = await a.Multiplexer.GetSubscriber().SubscribeAsync(channel);
+        await WarmUpAsync(b.Multiplexer);
+
+        second.RefuseSubscribes(1);
+        await Assert.ThrowsAsync<RedisServerException>(() => group.GetSubscriber().SubscribeAsync(channel));
+
+        Assert.False(existing.Completion.IsCompleted);
+        await existing.UnsubscribeAsync();
+        Assert.False(a.Multiplexer.TryGetSubscription(channel, out _));
+        Assert.False(b.Multiplexer.TryGetSubscription(channel, out _));
     }
 
     // keyspace subscriptions go to every node; one node declining a fire-and-forget subscribe must still be noticed
