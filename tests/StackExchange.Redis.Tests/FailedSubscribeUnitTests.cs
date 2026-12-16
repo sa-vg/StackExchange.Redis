@@ -150,6 +150,33 @@ public class FailedSubscribeUnitTests(ITestOutputHelper log)
         Assert.Equal(1, await PublishUntil(subscriber, channel, static received => received == 1));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedOutSubscribeDoesNotKeepAnUnreturnedQueue(bool useAsync)
+    {
+        using var server = new BusyServer(log);
+        var config = server.GetClientConfig();
+        config.SyncTimeout = config.AsyncTimeout = 500;
+        config.HeartbeatInterval = TimeSpan.FromMilliseconds(100);
+        await using var conn = await ConnectionMultiplexer.ConnectAsync(config);
+        var subscriber = await WarmUpAsync(conn);
+        var channel = RedisChannel.Literal(nameof(TimedOutSubscribeDoesNotKeepAnUnreturnedQueue));
+
+        server.DelayNextSubscribe(750);
+        server.RefuseSubscribes(1);
+        if (useAsync)
+            await Assert.ThrowsAsync<RedisTimeoutException>(() => subscriber.SubscribeAsync(channel));
+        else
+            Assert.Throws<RedisTimeoutException>(() => subscriber.Subscribe(channel));
+
+        // The caller never received the queue, so no one could drain it after a retry.
+        conn.RetryFailedSubscriptions();
+        await subscriber.PingAsync(); // wait for any retry on the subscription connection
+        Assert.Equal(0, await subscriber.PublishAsync(channel, "probe"));
+        Assert.False(conn.TryGetSubscription(channel, out _));
+    }
+
     // keyspace subscriptions go to every node; one node declining a fire-and-forget subscribe must still be noticed
     [Fact]
     public async Task DeclinedFireAndForgetMultiNodeSubscribeIsRetried()
